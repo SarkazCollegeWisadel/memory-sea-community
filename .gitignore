@@ -1,0 +1,7 @@
+node_modules/
+.memory-sea/
+*.sqlite*
+*.db
+*.bundle
+.env*
+*.log

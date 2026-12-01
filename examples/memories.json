@@ -1,0 +1,20 @@
+[
+  {
+    "id": "exam",
+    "kind": "life",
+    "summary": "明天上午有一场几何考试，今晚想复习三角形。",
+    "source": "demo/journal"
+  },
+  {
+    "id": "desk",
+    "kind": "work",
+    "summary": "做过一个学习台，搭建笔记保存在本地。",
+    "source": "examples/study-desk.md"
+  },
+  {
+    "id": "walk",
+    "kind": "life",
+    "summary": "周末喜欢沿河散步。",
+    "source": "demo/journal"
+  }
+]
