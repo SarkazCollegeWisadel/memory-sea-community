@@ -1,6 +1,6 @@
 {
   "name": "memory-sea-community",
-  "version": "0.1.0-alpha.1",
+  "version": "0.2.0-alpha.1",
   "description": "Local-first, source-linked memory with lexical and vector retrieval",
   "license": "MIT",
   "type": "module",

@@ -3,18 +3,20 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { openSea, contextPacket } from "./src/store.mjs";
 import { serveMcp } from "./src/mcp.mjs";
+import { loadMcpHttpConfig, serveMcpHttp } from "./src/mcp-http.mjs";
 import { archive } from "./src/archive.mjs";
 
 const [command, ...args] = process.argv.slice(2);
 const usage =
-  "Commands: import FILE | index | search QUERY [--keyword] | inject QUERY | learn ID EVENT | retain ID | correct ID SUMMARY | suppress ID | archive add ID clinical/private FILE | archive restore ID REV NEW_FILE | mcp";
+  "Commands: import FILE | index | search QUERY [--keyword] | inject QUERY | learn ID EVENT | retain ID | correct ID SUMMARY | suppress ID | archive add ID clinical/private FILE | archive restore ID REV NEW_FILE | mcp | mcp-http";
 if (!command || command === "--help") {
   console.log(usage);
 } else {
-  const sea = openSea(
-    path.resolve(process.env.MEMORY_SEA_HOME || ".memory-sea"),
-  );
+  let sea;
   try {
+    const httpConfig = command === "mcp-http" ? loadMcpHttpConfig() : null;
+    const home = path.resolve(process.env.MEMORY_SEA_HOME || ".memory-sea");
+    sea = openSea(home);
     let result;
     switch (command) {
       case "import":
@@ -24,10 +26,7 @@ if (!command || command === "--help") {
         result = await sea.index();
         break;
       case "archive":
-        result = archive(
-          path.resolve(process.env.MEMORY_SEA_HOME || ".memory-sea"),
-          args,
-        );
+        result = archive(home, args);
         break;
       case "search":
         result = await sea.search(
@@ -55,6 +54,9 @@ if (!command || command === "--help") {
       case "mcp":
         await serveMcp(sea);
         break;
+      case "mcp-http":
+        await serveMcpHttp(sea, httpConfig);
+        break;
       default:
         throw Error(usage);
     }
@@ -63,6 +65,6 @@ if (!command || command === "--help") {
     console.error(e.message);
     process.exitCode = 1;
   } finally {
-    sea.close();
+    sea?.close();
   }
 }
