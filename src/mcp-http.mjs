@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { handleMcpRequest } from "./mcp.mjs";
@@ -11,15 +11,7 @@ function sha256(value) {
 }
 
 function normalizeHostname(rawHost) {
-  if (typeof rawHost !== "string") return "";
-  const trimmed = rawHost.trim().toLowerCase();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("[")) {
-    const end = trimmed.indexOf("]");
-    return end > 0 ? trimmed.slice(0, end + 1) : "";
-  }
-  const colon = trimmed.indexOf(":");
-  return colon >= 0 ? trimmed.slice(0, colon) : trimmed;
+  return /^(\[::1\]|[\w.-]+)(?::\d{1,5})?$/.exec(String(rawHost || "").toLowerCase())?.[1] || "";
 }
 
 export function loadMcpHttpConfig(env = process.env) {
@@ -54,7 +46,7 @@ export function loadMcpHttpConfig(env = process.env) {
   return { host, port, token, allowedHosts: [...allowedHosts] };
 }
 
-function writeJson(res, statusCode, payload, extraHeaders = {}) {
+export function writeJson(res, statusCode, payload, extraHeaders = {}) {
   const headers = {
     "cache-control": "no-store",
     ...(payload === undefined ? {} : { "content-type": "application/json; charset=utf-8" }),
@@ -64,10 +56,10 @@ function writeJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(payload === undefined ? undefined : JSON.stringify(payload));
 }
 
-async function readJsonBody(req) {
+export async function readJsonBody(req) {
   const chunks = [];
   let total = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     total += chunk.length;
     if (total > MAX_BODY_BYTES) {
       const err = new Error("Payload too large");
@@ -76,14 +68,25 @@ async function readJsonBody(req) {
     }
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  try { return JSON.parse(new TextDecoder("utf-8", { fatal:true }).decode(Buffer.concat(chunks))); }
+  catch { throw new SyntaxError("invalid_json"); }
+}
+
+export function bearer(token) {
+  if (!TOKEN_PATTERN.test(token || "")) throw Error("invalid_token");
+  const hash = sha256(token);
+  return req => {
+    const match = /^Bearer ([\x21-\x7e]{8,256})$/i.exec(req.headers.authorization || "");
+    return !!match && timingSafeEqual(sha256(match[1]), hash);
+  };
 }
 
 export function createMcpHttpServer(sea, config) {
   if (!config || !TOKEN_PATTERN.test(config.token || "")) {
     throw new Error("Invalid MCP HTTP configuration: token is required.");
   }
-  const expectedDigest = sha256(config.token);
+  const authenticated = bearer(config.token);
+  const sessions = new Map();
   const allowedHosts = new Set(
     (config.allowedHosts || ["127.0.0.1", "localhost", "[::1]"]).map(normalizeHostname).filter(Boolean),
   );
@@ -95,34 +98,45 @@ export function createMcpHttpServer(sea, config) {
       ? req.headers["sec-fetch-site"].trim().toLowerCase()
       : "";
 
-    if (!allowedHosts.has(reqHost) || origin !== undefined || (secFetchSite && secFetchSite !== "none")) {
+    if (!allowedHosts.has(reqHost) || origin !== undefined || (secFetchSite && secFetchSite !== "none") ||
+        (config.loopback && !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress))) {
       writeJson(res, 403, { error: "forbidden_host_or_origin" });
       return;
     }
 
-    const url = new URL(req.url || "/", `http://${reqHost || "127.0.0.1"}`);
-    if (url.pathname === "/health" && req.method === "GET") {
+    const route = req.url;
+    if (!config.health && route === "/health" && req.method === "GET") {
       writeJson(res, 200, {
         ok: true,
         service: "memory-sea-community-mcp",
         transport: "streamable-http",
-        mode: "read-only",
+        mode: sea.names ? "read-and-propose" : "read-only",
       });
       return;
     }
 
-    const authHeader = String(req.headers.authorization || "");
-    const match = /^Bearer\s+([\x21-\x7e]{8,256})$/.exec(authHeader);
-    if (!match || !timingSafeEqual(sha256(match[1]), expectedDigest)) {
+    if (!authenticated(req)) {
       writeJson(res, 401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
       return;
     }
 
-    if (url.pathname !== "/mcp") {
+    if (config.health && route === "/health" && req.method === "GET") {
+      try { writeJson(res, 200, config.health()); }
+      catch { writeJson(res, 503, { error: "publication_unavailable" }); }
+      return;
+    }
+    if (sea.names && route === "/v1" && req.method === "GET") {
+      return writeJson(res, 200, { method: "POST /v1/{name}", body: "JSON", tools:
+        (await sea.tools()).filter(t => sea.names.has(t.name)), writes: "Proposals only. Independent local approval required." });
+    }
+    const tool = route?.startsWith("/v1/") ? route.slice(4) : "";
+    if (route !== "/mcp" && !sea.names?.has(tool)) {
       writeJson(res, 404, { error: "not_found" });
       return;
     }
-    if (req.method === "DELETE") {
+    const sid = req.headers["mcp-session-id"];
+    if (req.method === "DELETE" && !tool) {
+      sessions.delete(sid);
       writeJson(res, 204);
       return;
     }
@@ -138,12 +152,27 @@ export function createMcpHttpServer(sea, config) {
 
     try {
       const payload = await readJsonBody(req);
+      if (tool) return writeJson(res, 200, await sea.invoke(tool, payload));
+      const extra = {};
+      if (config.sessions && payload?.jsonrpc === "2.0") {
+        const now = Date.now();
+        for (const [id, at] of sessions) if (now - at > 1800000) sessions.delete(id);
+        if (payload.method === "initialize" && payload.id !== undefined) {
+          if (sessions.size >= 128) sessions.delete(sessions.keys().next().value);
+          const id = randomUUID();
+          sessions.set(id, now);
+          extra["mcp-session-id"] = id;
+        } else if (sid) {
+          if (!sessions.has(sid)) return writeJson(res, 404, { error: "session_not_found" });
+          sessions.set(sid, now);
+        }
+      }
       const reply = await handleMcpRequest(sea, payload);
       if (reply === null) {
         writeJson(res, 202);
         return;
       }
-      writeJson(res, reply.error?.code === -32600 ? 400 : 200, reply);
+      writeJson(res, reply.error?.code === -32600 ? 400 : 200, reply, extra);
     } catch (error) {
       if (error?.code === "BODY_TOO_LARGE") {
         writeJson(res, 413, { error: "payload_too_large" }, { connection: "close" });
@@ -153,6 +182,10 @@ export function createMcpHttpServer(sea, config) {
         writeJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         return;
       }
+      if (["not_found","version_changed","publication_not_ready","invalid_request"].includes(error.message))
+        return writeJson(res, ({ not_found: 404, version_changed: 409, publication_not_ready: 503, invalid_request: 400 })[error.message], { error: error.message });
+      if (error.status && /^[a-z_]+$/.test(error.message))
+        return writeJson(res, error.status, { error: error.message });
       writeJson(res, 500, { error: "internal_error" });
     }
   });

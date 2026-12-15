@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>记忆海 · Memory Sea</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top frame">
+    <button class="brand" data-page="index" aria-label="记忆海首页"><img width="42" height="38" alt="" src="/mark.svg">Memory Sea</button>
+    <nav aria-label="工作台">
+      <button data-page="index" aria-current="page">记忆索引</button>
+      <button data-page="atlas">来源图谱</button>
+      <button data-page="review">待我确认<span id="badge" hidden></span></button>
+    </nav>
+    <div class="actions">
+      <button id="connect" aria-label="连接与接入指令"><span class="dot"></span><span id="status">连接本机</span><i data-icon="sliders"></i></button>
+      <button id="add" class="primary"><i data-icon="plus"></i>写记忆</button>
+    </div>
+  </header>
+  <main class="frame">
+    <section id="cover">
+      <div class="hero-content">
+        <div id="today" class="caption"></div>
+        <h1>记忆海</h1>
+        <form id="find" role="search">
+          <div class="search">
+            <i data-icon="search"></i>
+            <input type="search" autocomplete="off" maxlength="240" id="query" placeholder="搜索记忆，找回当时的片段" aria-label="搜索记忆">
+            <kbd>Ctrl K</kbd>
+            <button type="submit" class="go" aria-label="查找"><i data-icon="arrow"></i></button>
+          </div>
+        </form>
+      </div>
+    </section>
+    <section id="index" class="spread">
+      <div>
+        <div class="section-top">
+          <h2 id="heading">最近收录</h2>
+          <div class="tools">
+            <button id="reset" hidden><i data-icon="x"></i>清除筛选</button>
+            <button id="refresh" aria-label="刷新记忆" title="刷新记忆"><i data-icon="refresh"></i></button>
+          </div>
+        </div>
+        <div class="filters" id="filters" aria-live="polite" hidden></div>
+        <div id="rows" role="list" aria-label="记忆列表"></div>
+        <button id="more" class="outline" hidden>继续浏览<i data-icon="down"></i></button>
+      </div>
+      <aside id="sidebar">
+        <div class="section-top">
+          <h2>来源分布</h2>
+          <button data-page="atlas" class="textlink">查看图谱<i data-icon="out"></i></button>
+        </div>
+        <section id="distribution"></section>
+      </aside>
+    </section>
+    <section id="atlas" class="page" hidden>
+      <div class="section-top"><h2>来源图谱</h2><button class="textlink" data-page="index">返回索引<i data-icon="arrow"></i></button></div>
+      <div class="chart"><div id="map"></div><div><h3 id="mapTitle"></h3><div id="sources"></div></div></div>
+    </section>
+    <section id="review" class="page" hidden>
+      <div class="section-top"><h2>待我确认</h2><button id="check" class="textlink">刷新<i data-icon="refresh"></i></button></div>
+      <p class="quiet" id="scope"></p><div id="queue"></div>
+    </section>
+    <footer><span>MEMORY SEA</span><span id="edition"></span></footer>
+  </main>
+  <dialog id="panel" aria-labelledby="panel-title">
+    <div class="panel-head"><span id="label" class="caption"></span><button aria-label="关闭" id="close"><i data-icon="x"></i></button></div>
+    <div class="inside"><h2 id="panel-title"></h2><div id="content"></div></div>
+    <div id="bar"></div>
+  </dialog>
+  <div role="status" id="toast" hidden></div>
+</body>
+</html>

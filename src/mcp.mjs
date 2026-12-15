@@ -3,7 +3,7 @@ import { contextPacket } from "./store.mjs";
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: "memory-sea-community",
-  version: "0.2.0-alpha.1",
+  version: "0.3.0",
 });
 
 export const SUPPORTED_PROTOCOLS = Object.freeze([
@@ -42,18 +42,30 @@ export async function handleMcpRequest(sea, req) {
     return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } };
   }
   if (req.id === undefined) return null;
+  if (typeof req.id !== "string" && !Number.isSafeInteger(req.id)) {
+    return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid id" } };
+  }
   const respond = (result) => ({ jsonrpc: "2.0", id: req.id, result });
   if (req.method === "initialize") {
     return respond({
       protocolVersion: SUPPORTED_PROTOCOLS.includes(req.params?.protocolVersion)
         ? req.params.protocolVersion
         : SUPPORTED_PROTOCOLS.at(-1),
-      serverInfo: MCP_SERVER_INFO,
+      serverInfo: sea.serverInfo || MCP_SERVER_INFO,
       capabilities: { tools: {} },
     });
   }
   if (req.method === "ping") return respond({});
-  if (req.method === "tools/list") return respond({ tools: MCP_TOOLS });
+  if (req.method === "tools/list") return respond({ tools: sea.tools ? await sea.tools() : MCP_TOOLS });
+  if (req.method === "tools/call" && sea.call) {
+    try {
+      const output = await sea.call(req.params?.name, req.params?.arguments ?? {});
+      return respond({ content: [{ type: "text", text: JSON.stringify(output) }], isError: false });
+    } catch (err) {
+      const code = err.status && /^[a-z_]+$/.test(err.message) ? err.message : "request_failed";
+      return respond({ content: [{ type: "text", text: code }], isError: true });
+    }
+  }
   if (
     req.method === "tools/call" &&
     MCP_TOOLS.some((t) => t.name === req.params?.name)
@@ -62,7 +74,7 @@ export async function handleMcpRequest(sea, req) {
       const hits = await sea.search(req.params.arguments?.query);
       const text =
         req.params.name === "memory_context"
-          ? contextPacket(hits.results)
+          ? contextPacket(hits.results, 360, req.params.arguments.query)
           : JSON.stringify(hits);
       return respond({ content: [{ type: "text", text }] });
     } catch {

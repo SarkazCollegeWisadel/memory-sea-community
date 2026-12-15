@@ -5,10 +5,13 @@ import { openSea, contextPacket } from "./src/store.mjs";
 import { serveMcp } from "./src/mcp.mjs";
 import { loadMcpHttpConfig, serveMcpHttp } from "./src/mcp-http.mjs";
 import { archive } from "./src/archive.mjs";
+import { startStudio } from "./src/studio.mjs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 
 const [command, ...args] = process.argv.slice(2);
 const usage =
-  "Commands: import FILE | index | search QUERY [--keyword] | inject QUERY | learn ID EVENT | retain ID | correct ID SUMMARY | suppress ID | archive add ID clinical/private FILE | archive restore ID REV NEW_FILE | mcp | mcp-http";
+  "Commands: studio | import FILE | index | search QUERY [--keyword] | inject QUERY | learn ID EVENT | retain ID | correct ID SUMMARY | edition ID REV | suppress ID | archive add ID clinical/private FILE | archive restore ID REV NEW_FILE | mcp | mcp-http";
 if (!command || command === "--help") {
   console.log(usage);
 } else {
@@ -19,6 +22,22 @@ if (!command || command === "--help") {
     sea = openSea(home);
     let result;
     switch (command) {
+      case "studio": {
+        const env = { ...process.env };
+        if (!env.MEMORY_SEA_MCP_TOKEN && !env.MEMORY_SEA_MCP_TOKEN_FILE) {
+          const file = path.join(home, "studio.token");
+          mkdirSync(home, { recursive: true, mode: 0o700 });
+          try { writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 }); }
+          catch (e) { if (e.code !== "EEXIST") throw e; }
+          env.MEMORY_SEA_MCP_TOKEN_FILE = file;
+          process.stderr.write("Choose the token file in Studio: " + file + "\n");
+        }
+        await startStudio(sea, loadMcpHttpConfig(env), env);
+        break;
+      }
+      case "edition":
+        result = sea.edition(args[0], Number(args[1]));
+        break;
       case "import":
         result = sea.import(JSON.parse(await readFile(args[0], "utf8")));
         break;
@@ -36,7 +55,7 @@ if (!command || command === "--help") {
         break;
       case "inject":
         result = {
-          context: contextPacket((await sea.search(args.join(" "))).results),
+          context: contextPacket((await sea.search(args.join(" "))).results, 360, args.join(" ")),
         };
         break;
       case "learn":

@@ -5,3 +5,12 @@ node_modules/
 *.bundle
 .env*
 *.log
+*.token
+*.key
+*.pem
+.local/
+data/
+*.sqlite-*
+*.db-*
+coverage/
+test-results/

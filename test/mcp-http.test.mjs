@@ -42,13 +42,13 @@ test("loadMcpHttpConfig fails closed without a valid token and supports token fi
     const cfg = loadMcpHttpConfig({
       MEMORY_SEA_MCP_TOKEN_FILE: tokFile,
       MEMORY_SEA_MCP_PORT: "9091",
-      MEMORY_SEA_MCP_ALLOWED_HOSTS: "100.64.0.10,your-host.tailnet.ts.net:8791",
+      MEMORY_SEA_MCP_ALLOWED_HOSTS: "192.0.2.10,client.example.invalid:8791",
     });
     assert.equal(cfg.host, "127.0.0.1");
     assert.equal(cfg.port, 9091);
     assert.equal(cfg.token, token);
-    assert.ok(cfg.allowedHosts.includes("100.64.0.10"));
-    assert.ok(cfg.allowedHosts.includes("your-host.tailnet.ts.net"));
+    assert.ok(cfg.allowedHosts.includes("192.0.2.10"));
+    assert.ok(cfg.allowedHosts.includes("client.example.invalid"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -67,7 +67,7 @@ test("single-process Streamable HTTP MCP enforces guards and serves memory_searc
     host: "127.0.0.1",
     port: 0,
     token,
-    allowedHosts: ["127.0.0.1", "localhost", "100.64.0.10"],
+    allowedHosts: ["127.0.0.1", "localhost", "192.0.2.10"],
   });
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -153,7 +153,7 @@ test("single-process Streamable HTTP MCP enforces guards and serves memory_searc
     // 5. Full Streamable HTTP MCP lifecycle (including allowed tailnet Host)
     const init = await rawRequest({
       port,
-      headers: { ...authHeaders, host: "100.64.0.10:8791" },
+      headers: { ...authHeaders, host: "192.0.2.10:8791" },
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,

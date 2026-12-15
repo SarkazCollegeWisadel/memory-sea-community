@@ -18,8 +18,11 @@ function startDaemon() {
   const args = windows
     ? [fileURLToPath(new URL("./ollama-serve.mjs", import.meta.url)), ollama]
     : ["serve"];
+  const env = { ...process.env, OLLAMA_HOST: "127.0.0.1:11434" };
+  for (const k of Object.keys(env))
+    if (/token|password|api[_-]?key|secret|credential|^MEMORY_SEA_/i.test(k)) delete env[k];
   return spawn(windows ? process.execPath : ollama, args, {
-    env: { ...process.env, OLLAMA_HOST: "127.0.0.1:11434" },
+    env,
     detached: true,
     windowsHide: true,
     stdio: "ignore",

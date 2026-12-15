@@ -2,7 +2,9 @@ param(
   [string]$DataHome = "",
   [string]$TokenFile = "",
   [string]$BindHost = "127.0.0.1",
-  [int]$Port = 8790,
+  [ValidateRange(1024,65535)][int]$Port = 8790,
+  [switch]$Studio,
+  [ValidateRange(1024,65535)][int]$StudioPort = 8795,
   [string]$AllowedHosts = "",
   [string]$NodeExe = "",
   [switch]$CheckOnly,
@@ -13,12 +15,18 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $SeaEntry = Join-Path $RepoRoot "sea.mjs"
 $HealthUrl = "http://${BindHost}:${Port}/health"
+$verb = if ($Studio) { 'studio' } else { 'mcp-http' }
+$mode = if ($Studio) { 'read-and-propose' } else { 'read-only' }
+if ($BindHost -notmatch '^[a-zA-Z0-9.-]+$' -or ($Studio -and ($BindHost -ne '127.0.0.1' -or $Port -eq $StudioPort))) {
+  throw 'Invalid binding. Studio requires two distinct loopback ports.'
+}
+if ($CheckOnly -and $ForceRestart) { throw 'Choose a check or a restart.' }
 
 function Test-BridgeHealth {
   param([string]$Url)
   try {
-    $resp = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec 2
-    return ($null -ne $resp -and $resp.ok -eq $true -and $resp.service -eq "memory-sea-community-mcp")
+    $resp = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec 3 -MaximumRedirection 0
+    return ($resp.ok -eq $true -and $resp.service -eq "memory-sea-community-mcp" -and $resp.mode -eq $mode)
   } catch {
     return $false
   }
@@ -46,40 +54,55 @@ if (-not $ForceRestart -and (Test-BridgeHealth -Url $HealthUrl)) {
   exit 0
 }
 
-if ([string]::IsNullOrWhiteSpace($TokenFile) -or -not (Test-Path -LiteralPath $TokenFile)) {
-  throw "Provide an existing -TokenFile containing your Bearer token."
-}
 if ([string]::IsNullOrWhiteSpace($DataHome)) {
   $DataHome = Join-Path $RepoRoot ".memory-sea"
 }
+if (!$TokenFile -and $Studio) { $TokenFile = Join-Path $DataHome 'studio.token' }
+if (!$TokenFile -or !(Test-Path -LiteralPath $TokenFile -PathType Leaf)) { throw 'Specify a token file or run node sea.mjs studio once.' }
+$TokenFile = (Resolve-Path -LiteralPath $TokenFile).Path
+if ([IO.File]::ReadAllText($TokenFile).Trim() -notmatch '^[\x21-\x7e]{8,256}$') { throw 'Invalid token file.' }
 if ([string]::IsNullOrWhiteSpace($NodeExe)) {
   $cmd = Get-Command node.exe -ErrorAction SilentlyContinue
   if (-not $cmd) { $cmd = Get-Command node -ErrorAction Stop }
   $NodeExe = $cmd.Source
 }
 
+$NodeExe = (Resolve-Path -LiteralPath $NodeExe).Path
 if ($ForceRestart) {
   $existingPids = @(Get-ListeningBridgePids -TargetHost $BindHost -TargetPort $Port)
+  if ($existingPids.Count -gt 1) { throw 'Competing listeners.' }
   foreach ($procId in $existingPids) {
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
-    if ($proc -and $proc.CommandLine -match "sea\.mjs" -and $proc.CommandLine -match "mcp-http") {
-      Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+    $expected = '(?:^|\s)"?'+[regex]::Escape($SeaEntry)+'"?\s+'+$verb+'\s*$'
+    if (!$proc -or $proc.ExecutablePath -ine $NodeExe -or $proc.CommandLine.Replace('/','\') -notmatch $expected) {
+      throw 'Unrecognized listener. It was left running.'
     }
+    Stop-Process -Id $procId -ErrorAction Stop
   }
   Start-Sleep -Milliseconds 300
 }
 
-$env:MEMORY_SEA_HOME = [System.IO.Path]::GetFullPath($DataHome)
-$env:MEMORY_SEA_MCP_HOST = $BindHost
-$env:MEMORY_SEA_MCP_PORT = "$Port"
-$env:MEMORY_SEA_MCP_TOKEN_FILE = [System.IO.Path]::GetFullPath($TokenFile)
-if (-not [string]::IsNullOrWhiteSpace($AllowedHosts)) {
-  $env:MEMORY_SEA_MCP_ALLOWED_HOSTS = $AllowedHosts
+# WMI does not necessarily inherit the caller's environment. Pass only required settings.
+$vars = @(
+  "MEMORY_SEA_HOME=$([IO.Path]::GetFullPath($DataHome))", "MEMORY_SEA_MCP_HOST=$BindHost",
+  "MEMORY_SEA_MCP_PORT=$Port", "MEMORY_SEA_MCP_TOKEN_FILE=$TokenFile",
+  "MEMORY_SEA_MCP_ALLOWED_HOSTS=$AllowedHosts", "MEMORY_SEA_STUDIO_PORT=$StudioPort"
+)
+$names = @('SystemRoot','WINDIR','ProgramFiles','Path','PATHEXT','COMSPEC','TEMP','TMP',
+  'APPDATA','LOCALAPPDATA','USERPROFILE','HOMEDRIVE','HOMEPATH','SystemDrive')
+if ($Studio -and $env:MEMORY_SEA_GO -eq '1') {
+  $names += @('MEMORY_SEA_GO','MEMORY_SEA_MODEL','OPENCODE_GO_API_KEY')
+}
+foreach ($name in $names) {
+  $val = [Environment]::GetEnvironmentVariable($name)
+  if ($val) { $vars += "$name=$val" }
 }
 
-$startup = ([wmiclass]"Win32_ProcessStartup").CreateInstance()
-$startup.ShowWindow = 0
-$cmdLine = "`"$NodeExe`" `"$SeaEntry`" mcp-http"
+$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
+  ShowWindow = [uint16]0
+  EnvironmentVariables = [string[]]$vars
+}
+$cmdLine = ('"{0}" "{1}" {2}' -f $NodeExe,$SeaEntry,$verb)
 $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
   CommandLine = $cmdLine
   CurrentDirectory = $RepoRoot
@@ -91,8 +114,10 @@ if ($result.ReturnValue -ne 0) {
 
 $deadline = (Get-Date).AddSeconds(15)
 while ((Get-Date) -lt $deadline) {
-  if (Test-BridgeHealth -Url $HealthUrl) {
-    Write-Output "STARTED: memory-sea-community mcp-http PID=$($result.ProcessId) at $HealthUrl"
+  if ((Test-BridgeHealth -Url $HealthUrl) -and
+      ($result.ProcessId -in @(Get-ListeningBridgePids $BindHost $Port)) -and
+      (!$Studio -or $result.ProcessId -in @(Get-ListeningBridgePids $BindHost $StudioPort))) {
+    Write-Output "Started $verb PID=$($result.ProcessId) at $HealthUrl"
     exit 0
   }
   Start-Sleep -Milliseconds 250
