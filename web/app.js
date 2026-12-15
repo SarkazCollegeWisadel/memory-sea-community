@@ -54,6 +54,8 @@ const demo = { mode:"sample", total:examples.length, pending:0,
   groups:[...new Set(examples.map(r=>r.source))].map(id=>({id,count:examples.filter(r=>r.source===id).length})).sort((a,b)=>b.count-a.count) };
 let info = demo, auth = "", page = "index", query = "", source = "", next = null, request = 0, timer;
 const panel = $("panel");
+const unsent = new Map(), running = new WeakSet();
+let back, view = 0;
 const errors = {
   invalid_text:"请检查字数和不可见字符。", invalid_request:"输入格式有误，请检查内容。", version_changed:"这条记忆已更新，请重新打开。",
   unauthorized:"令牌无效或本次连接已过期。", stale_proposal:"申请已过期或已处理，请刷新列表。", unchanged:"内容还没有变化。",
@@ -68,11 +70,12 @@ function toast(text) {
   timer = setTimeout(()=>t.hidden=true,3900);
 }
 async function run(target, fn) {
-  if (target?.disabled) return;
-  if (target) target.disabled = true;
+  if (target?.disabled || running.has(target)) return;
+  // Native disabled buttons lose focus before a dialog can remember its opener.
+  if (target) { running.add(target); target.setAttribute("aria-busy","true"); }
   try { await fn(); }
   catch (e) { toast(errors[e.message] || "请求未完成，请检查连接后重试。"); }
-  finally { if (target) target.disabled = false; }
+  finally { if (target) { running.delete(target); target.removeAttribute("aria-busy"); } }
 }
 async function api(name, data = {}, key = auth) {
   const r = await fetch("/local/"+name, { method:"POST", cache:"no-store", redirect:"error",
@@ -88,6 +91,8 @@ async function api(name, data = {}, key = auth) {
   return r.json();
 }
 function modal(title, caption, parts, actions = []) {
+  back = undefined;
+  view++;
   $("label").textContent = caption; $("panel-title").textContent = title;
   $("content").replaceChildren(...parts); $("bar").replaceChildren(...actions);
   $("toast").hidden = true;
@@ -151,6 +156,8 @@ function showConnection() {
   modal(auth?"连接与权限":"连接记忆海","CONNECTION",parts,actions);
 }
 async function disconnect() {
+  unsent.clear();
+  view++;
   auth=""; info=demo; source=query=$("query").value=""; page="index"; panel.close();
   for (const id of ["queue","sources","map","rows","distribution","mapTitle"]) $(id).replaceChildren();
   await render();
@@ -164,31 +171,56 @@ async function login(key) {
 async function copy(value) { await navigator.clipboard.writeText(value); toast("已复制"); }
 function compose(record) {
   if (!auth) return showConnection();
-  const input = el("textarea"); input.maxLength=info.maxLength; input.value=record?.summary || "";
+  const previous = document.querySelector(".inside").scrollTop;
+  const draftKey = record ? JSON.stringify([record.id,record.rev]) : "new";
+  const input = el("textarea"); input.maxLength=info.maxLength; input.value=unsent.get(draftKey) ?? record?.summary ?? "";
   input.setAttribute("aria-label","记忆内容"); input.placeholder="写下要保留的事实、约定或想法…";
   const remaining = el("p","meta");
-  input.oninput=()=>remaining.textContent=number(input.value.length)+" / "+number(info.maxLength);
+  input.oninput=()=>{
+    const changed = input.value !== (record?.summary || "");
+    if (changed) unsent.set(draftKey,input.value); else unsent.delete(draftKey);
+    remaining.textContent=(changed?"草稿仅存本页  ·  ":"")+number(input.value.length)+" / "+number(info.maxLength);
+  };
   input.oninput();
+  const cancel=()=>{
+    if (!record) return panel.close();
+    showDetail(record);
+    document.querySelector(".inside").scrollTop=previous;
+    $("bar").querySelector(".primary")?.focus({preventScroll:true});
+  };
   modal(record?"更正记忆":"写一条记忆",record?"REVISION":"NEW MEMORY",
     [quiet("这里只写普通记忆。请勿填写临床史、密钥或口令。提交后还要由你单独批准。"),input,remaining],
-    [button("取消",()=>panel.close()),button("核对修改",async()=>{
-      const proposed = await api("memory_propose",{ summary:input.value, id:record?.id, rev:record?.rev });
-      const drafts = await api("pending");
+    [button(record?"返回原文":"收起",cancel),button("核对修改",async()=>{
+      const summary = input.value, key = auth;
+      const proposed = await api("memory_propose",{ summary, id:record?.id, rev:record?.rev });
+      if (auth!==key) return;
+      if (unsent.get(draftKey)===summary) unsent.delete(draftKey);
+      const drafts = await api("pending",{},key);
+      if (auth!==key) return;
       const draft = drafts.find(d=>d.ticket===proposed.ticket);
       if (!draft) throw Error("stale_proposal");
-      info.pending=drafts.length; header(); review(draft);
+      info.pending=drafts.length; header();
+      if (panel.open && input.isConnected && summary===input.value) review(draft);
+      else toast("申请已放入「待我确认」。");
     },"primary")]);
+  back = cancel;
   input.focus();
 }
 async function detail(item) {
+  const opened = ++view, state = request, key = auth;
   const r = auth ? await api("memory_get",{id:item.id,rev:item.rev}) : item;
+  if (opened !== view || state !== request || auth !== key) return;
+  showDetail(r);
+}
+function showDetail(r) {
   const result = el("div"), parts = [quiet("#"+r.id+"  ·  "+ (date(r.time)?.toLocaleString("zh-CN") || "日期未标注")),
     marked("p","reading",r.summary,query),result];
   const actions=[button("复制原文",()=>copy(r.summary))];
   if(r.noExport) parts.push(quiet("仅本地处理，此记录不会发往蒸馏模型。"));
   if (auth && info.model?.model && !r.noExport) actions.push(button("提取原句",async()=>{
     result.replaceChildren(quiet("正在选择原句…"));
-    const out = await api("distill",{id:r.id,rev:r.rev});
+    const key = auth, out = await api("distill",{id:r.id,rev:r.rev});
+    if (auth!==key || !result.isConnected) return;
     info.model=out.info;
     result.replaceChildren(out.extracts.length ? el("p","extract",out.extracts.join("\n\n")) :
       quiet(({ local_only:"这条记录仅在本地保留。",busy:"蒸馏机正忙，请稍后再试。" })[out.state] || "暂时没有可用摘录，原文已保留。"));
@@ -205,6 +237,7 @@ function review(draft) {
   parts.push(section("拟写入",""),revise ? after : el("p","extract",draft.after),
     quiet("核对码  "+draft.digest.slice(0,12)+"  ·  仅限本次。请在独立窗口再次核对原文与拟写入内容。"));
   const act = async action=>{
+    const key = auth, present = view;
     const decisions = [...$("bar").querySelectorAll("button")];
     decisions.forEach(b=>b.disabled=true);
     const progress = quiet("请在独立窗口核对。批准后系统会校验新版本，原文仍可查阅。");
@@ -214,7 +247,8 @@ function review(draft) {
     }
     try {
       const outcome = await api("decide",{ ticket:draft.ticket, digest:draft.digest, action });
-      panel.close();
+      if (key!==auth) return;
+      if (view===present) panel.close();
       toast(({applied:"已写入记忆海",rejected:"已拒绝",conflict:"原文已变更，本次没有写入。",expired:"已过期"})[outcome.state] || "请检查回执");
       await refresh();
     } finally { progress.remove(); decisions.forEach(b=>b.disabled=false); }
@@ -341,7 +375,12 @@ async function render() {
   }
 }
 async function refresh() {
-  if(auth) info=await api("overview");
+  const key=auth;
+  if(key) {
+    const nextInfo=await api("overview");
+    if(key!==auth) return;
+    info=nextInfo;
+  }
   await render();
 }
 document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>run(b,async()=>{
@@ -362,7 +401,14 @@ $("refresh").onclick=$("check").onclick=e=>run(e.currentTarget,refresh);
 $("add").onclick=()=>compose();
 $("connect").onclick=showConnection;
 $("close").onclick=()=>panel.close();
-panel.onclose=()=>{ if(panel.open)return; document.body.append($("toast")); $("content").replaceChildren(); $("bar").replaceChildren(); };
+panel.oncancel=e=>{ if (back) { e.preventDefault(); back(); } };
+panel.onclose=()=>{
+  if (panel.open) return;
+  view++; back=undefined;
+  document.body.append($("toast"));
+  $("label").textContent=$("panel-title").textContent="";
+  $("content").replaceChildren(); $("bar").replaceChildren();
+};
 panel.onclick=e=>{if(e.target===panel && e.clientX<panel.getBoundingClientRect().left)panel.close();};
 document.addEventListener("keydown",e=>{
   if (!panel.open && (e.key==="/" && e.target.tagName!=="INPUT" || (e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="k")) {
