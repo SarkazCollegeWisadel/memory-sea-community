@@ -17,7 +17,7 @@ export function passages(text) {
   return spans;
 }
 
-export function excerpt(record, query, picks = [], max = 180) {
+export function excerpt(record, query, picks = [], max = 180, parts) {
   const text = record.summary;
   if (text.length <= max) return { start: 0, end: text.length, text };
   const q = query.normalize("NFKC").toLowerCase().trim();
@@ -35,7 +35,7 @@ export function excerpt(record, query, picks = [], max = 180) {
   for (const word of [...terms]) if (/\p{Script=Han}/u.test(word)) {
     for (let i = 0; i + 1 < word.length; i++) terms.add(word.slice(i, i + 2));
   }
-  const spans = passages(text);
+  const spans = parts ?? passages(text);
   let best = -1, start = 0, end = max;
   for (const [i, [a, b]] of spans.entries()) {
     const s = text.slice(a, b).normalize("NFKC").toLowerCase();
@@ -57,9 +57,8 @@ export function excerpt(record, query, picks = [], max = 180) {
 
 // A hit near the beginning can omit a later correction. Preserve both spans
 // when possible. No generated word or inferred temporal relationship is added.
-function companion(summary, primary, hints) {
+function companion(summary, primary, hints, parts) {
   if (summary.length <= primary.text.length) return;
-  const parts = passages(summary);
   let best, score = 0;
   for (const [i,[start,end]] of parts.entries()) {
     if (start < primary.end && end > primary.start) continue;
@@ -73,30 +72,55 @@ function companion(summary, primary, hints) {
 
 export function packet(records, query, budget = 1800, hints = () => []) {
   if (!Number.isInteger(budget) || budget < 256 || budget > 16384) throw Error("invalid_request");
-  const items = [], seen = new Set();
+  // Reserve handles first. Long high-ranking passages must not crowd out all later IDs.
+  const size = value => Buffer.byteLength(JSON.stringify(value));
+  const items = [], groups = new Map(), rows = [];
   let bytes = 2;
-  function append(item) {
-    const cost = Buffer.byteLength(JSON.stringify(item)) + Number(items.length > 0);
+  function put(i, item) {
+    const cost = size(item) + (items[i] ? -size(items[i]) : Number(i > 0));
     if (cost + bytes > budget) return false;
-    items.push(item);
+    items[i] = item;
     bytes += cost;
     return true;
   }
   for (const record of records) {
     const { id, rev, source, summary } = record;
     const key = createHash("sha256").update(JSON.stringify([source, summary])).digest("hex");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const selected = hints(record), prior = items.length;
-    for (const size of [180, 90, 36]) {
-      const span = excerpt(record, query, selected, size);
-      const item = { id, rev, source, ...span, ...(span.text.length < summary.length && { partial: true }) };
-      const related = size === 180 && companion(summary, span, selected);
-      if ((related && append({ ...item, related })) || append(item)) break;
+    const group = groups.get(key);
+    if (group) {
+      if (id !== group.record.id || rev !== group.record.rev) group.copies.push({ id, rev });
+      continue;
     }
-    if (items.length === prior) append({ id, rev, partial: true });
+    const row = { record, copies: [] };
+    groups.set(key, row);
+    if (!put(items.length, { id, rev, partial: true })) continue;
+    row.selected = hints(record);
+    row.parts = passages(summary);
+    // Keep a readable first hit even on a small budget. Never reserve a huge source label.
+    if (!rows.length && size(source) < 128) {
+      const span = excerpt(record, query, row.selected, 36, row.parts);
+      put(0, { id, rev, source, ...span, ...(span.text.length < summary.length && { partial: true }) });
+    }
+    rows.push(row);
   }
-  return { items, bytes, budget, omitted: seen.size - items.length, duplicates: records.length - seen.size };
+  for (const [i,{ copies }] of rows.entries()) {
+    if (copies.length) put(i,{...items[i],copies});
+  }
+  // Share the first short passages across hits, then expand in relevance order.
+  for (const width of [36, 90, 180]) for (const [i,{ record, selected, parts }] of rows.entries()) {
+    if (!items[i].partial) continue;
+    const span = excerpt(record, query, selected, width, parts);
+    const { id, rev, source, summary } = record;
+    const item = { id, rev, source, ...span, ...(span.text.length < summary.length && { partial: true }),
+      ...(items[i].copies && { copies: items[i].copies }) };
+    const related = companion(summary, span, selected, parts);
+    if (related && put(i, { ...item, related })) continue;
+    const prior = items[i].related;
+    if (!prior || (span.start <= prior.start && span.end >= prior.end)) put(i, item);
+  }
+  const duplicates = records.length - groups.size;
+  const unlinked = duplicates - items.reduce((n,x) => n + (x.copies?.length || 0), 0);
+  return { items, bytes, budget, omitted: groups.size - items.length, duplicates, ...(unlinked && {unlinked}) };
 }
 
 const clinical = /临床|就诊|病(?:史|例|历)|病人|患者|诊断书|处方笺|住院号|门诊号|clinical|medical[-_ ]?(?:record|history)|patient[-_ ]?(?:id|history)|病案/iu;

@@ -9,6 +9,42 @@ import { distiller, eligible, excerpt, packet, passages, defaultModel } from "..
 
 const row = { id:"synthetic", rev:4, source:"field-notes", summary:"测量作业计划在周二结束。更正，调整至周五。记录以此为准。" };
 const key = randomBytes(24).toString("hex");
+test("default context keeps all eight revision handles including repeated text", () => {
+  const records = Array.from({length:8},(_,i) => ({
+    id: "00000" + i, rev: "1-" + String(i).repeat(64), source: "synthetic",
+    summary: "第一次观测记在这里。" + "同一段很长的记录。".repeat(100) + (i % 7)
+  }));
+  const out = packet(records, "观测");
+  assert.equal(out.duplicates, 1);
+  assert.equal(out.omitted, 0);
+  assert.equal(out.items.length, 7);
+  assert.equal(out.items[0].copies[0].id, records[7].id);
+  const unpack = out.items.flatMap(x => [x,...(x.copies || [])]).map(x => x.id + "/" + x.rev);
+  assert.deepEqual(unpack.sort(), records.map(x => x.id + "/" + x.rev).sort());
+  assert.ok(out.items.filter(x => x.text?.includes("观测")).length >= 4);
+  const narrow = packet(records, "观测", 900);
+  assert.ok(narrow.items[0].text?.includes("观测"));
+  assert.equal(narrow.bytes, Buffer.byteLength(JSON.stringify(narrow.items)));
+  assert.equal(narrow.items.reduce((n,i)=>n+(i.copies?.length || 0),0) + (narrow.unlinked || 0), 1);
+  assert.equal(out.bytes, Buffer.byteLength(JSON.stringify(out.items)));
+  assert.ok(out.bytes <= 1800);
+});
+
+test("a tight packet can be replayed exactly until its ordered source results change", async () => {
+  const records = Array.from({length:10}, (_,i) => ({ ...row,id:"draft-" + i,summary:row.summary + i }));
+  const desk = createDesk({ search: (_, {limit}) => ({results:records.slice(0,limit)}) });
+  const query = "测量";
+  const small = await desk.call("memory_context", {query,budget:256});
+  assert.ok(small.omitted > 0);
+  assert.equal(small.replay.limit,8);
+  assert.match(small.replay.proof,/^[a-f0-9]{64}$/);
+  const replay = () => desk.call("memory_search", {query,...small.replay});
+  assert.deepEqual((await replay()).results, records.slice(0,8));
+  records[4] = {...records[4],rev:5,summary:"This new edition must not replace the old result silently."};
+  await assert.rejects(replay(), /version_changed/);
+  await assert.rejects(desk.call("memory_search",{query,proof:""}),/invalid_request/);
+});
+
 test("a later correction is kept beside an earlier literal hit, even without a model", () => {
   const summary = "手稿验收时间在周二。" + "整理消光样本。".repeat(40) + "更正，验收改为周五。";
   const { items, bytes } = packet([{...row,summary}],"手稿验收",1024);

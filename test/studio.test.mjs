@@ -200,6 +200,10 @@ test("the HTTP and MCP listeners expose no decision, raw ticket redemption or hi
   assert.equal((await call(agent,"/v1/memory_propose",{summary:"a".repeat(140000)})).status,413);
   assert.equal((await call(agent,"/v1/memory_get",{id:"not-active"})).status,404);
   assert.equal((await call(agent,"/v1/memory_get",{id:"sample",rev:2})).status,409);
+  const request = {query:"New"};
+  const packet = await (await call(agent,"/v1/memory_context",request)).json();
+  const replay = () => call(agent,"/v1/memory_search",{...request,...packet.replay});
+  assert.equal((await replay()).status,200);
   const submission = await (await call(agent, "/v1/memory_propose", {summary:"New text"})).json();
   const route = "/local/pending", first = (await (await call(ui, route,{})).json())[0];
   assert.equal(first.origin, "Harness");
@@ -221,6 +225,7 @@ test("the HTTP and MCP listeners expose no decision, raw ticket redemption or hi
   assert.equal((await call(agent,"/v1",undefined,browser)).status,401);
   assert.equal((await (await call(ui,"/local/decide",approval,browser)).json()).state,"applied");
   assert.equal(store.overview().total,2);
+  assert.equal((await replay()).status,409);
   assert.equal((await call(ui,"/local/decide",approval,browser)).status,409);
   assert.equal((await call(ui,"/local/logout",{},browser)).status,200);
   assert.equal((await call(ui,route,{},browser)).status,401);
