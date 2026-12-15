@@ -58,6 +58,25 @@ node sea.mjs studio
 
 ## 常用命令
 
+### 整库快照
+
+退出使用同一目录的工作台和服务，再为这次状态取一个名字。默认使用 `.memory-sea`，也可以通过 `MEMORY_SEA_HOME` 指定普通记忆库。以下命令在本机运行。
+
+```sh
+node sea.mjs snapshot save before-edit
+node sea.mjs snapshot list
+node sea.mjs snapshot verify all
+node sea.mjs snapshot restore before-edit ./recovered-sea
+```
+
+第一次保存会压缩普通库的全部内容。之后每次保存只追加新数据块和版本索引。名称使用小写字母、数字、下划线或连字符，不能使用 `all`。已有名称不会被其他内容覆盖。有未合并的 SQLite 日志时会拒绝保存，请正常退出写入程序，保留日志文件。
+
+每个快照都能直接还原到新目录，包括屏蔽状态、索引、学习事件和单条更正历史。校验会逐份解压到临时文件，核对 SHA-256 和 SQLite 完整性，需留出一份库的空间。恢复后将 `MEMORY_SEA_HOME` 指向新目录即可检查。恢复不会替换当前库，也不会复制访问凭据或独立加密归档。
+
+快照按需保存，日常更正继续自动保留单条旧版。归档 `history.db` 采用 64 KiB 分块、按 SHA-256 去重和 Zstandard 无损压缩，包含历史原文。请像保护原库一样保护它，并在所有写入停止后另存独立备份。旧版本共享数据块，磁盘损坏可能同时影响多个版本。
+
+### 查询与更正
+
 ```sh
 node sea.mjs search "学习台" --keyword
 node sea.mjs inject "学习台"
